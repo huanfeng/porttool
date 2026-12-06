@@ -137,6 +137,8 @@ pub struct Gui {
     rows: Signal<Vec<RuleRow>>,
     /// 四个列表页（0 概览、1 串口、2 SSH、3 TCP）各自的搜索 / 筛选 / 排序状态和显示的行
     views: [ViewState; 4],
+    /// 四个列表各自的列宽权重（表头可拖动调整；下标同 `views`），只在本次运行内保留
+    col_weights: [Signal<Vec<f32>>; 4],
     /// 单元素向量：概览统计卡片据此重建
     stats: Signal<Vec<Stats>>,
     /// 失败的规则：告警条据此显示
@@ -280,6 +282,8 @@ impl Gui {
             runtime,
             rows: signal(Vec::new()),
             views: [ViewState::new(), ViewState::new(), ViewState::new(), ViewState::new()],
+            col_weights: [None, Some(Kind::Serial), Some(Kind::Ssh), Some(Kind::Tcp)]
+                .map(|k| signal(pages::list::default_weights(k))),
             stats: signal(Vec::new()),
             alerts: signal(Vec::new()),
             summary: signal(String::new()),

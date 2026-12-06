@@ -116,7 +116,7 @@ fn table(gui: &Gui) -> Element {
             .width_match()
             .height_match()
             .child(list::toolbar(gui, 0))
-            .child(list::header(None))
+            .child(list::header(gui, None))
             .child(list::empty_state(
                 gui,
                 0,

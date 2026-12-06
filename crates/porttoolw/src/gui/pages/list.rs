@@ -6,6 +6,7 @@
 
 use windui::prelude::*;
 
+use super::col_resize::{ColResize, GAP};
 use super::{page_body, row_actions};
 use crate::gui::model::{self, Kind, RuleRow, Tone};
 use crate::gui::ui::{kind_badge, mono, page_header, panel, status_pill, tone_role};
@@ -58,22 +59,69 @@ fn name_weight(kind: Option<Kind>) -> f32 {
     }
 }
 
-/// 列表顶部的列标题（只出现一次）。
-pub fn header(kind: Option<Kind>) -> Element {
-    let cell = |text: &str| Element::label(text.to_string()).fg_role(Role::TextMuted);
+/// 各列的默认宽度权重，顺序：名称、路径区各列、（有的话）连接 / 流量。状态与操作列是固定宽，不在其中。
+pub fn default_weights(kind: Option<Kind>) -> Vec<f32> {
     let (cols, activity) = columns(kind);
+    let mut w = vec![name_weight(kind)];
+    w.extend(cols.iter().map(|c| c.2));
+    if activity {
+        w.push(W_ACTIVITY);
+    }
+    w
+}
+
+/// `Gui::col_weights` 里这个列表对应的下标（同 `Gui::views`：0 概览、1 串口、2 SSH、3 TCP）。
+pub fn view_index(kind: Option<Kind>) -> usize {
+    match kind {
+        None => 0,
+        Some(Kind::Serial) => 1,
+        Some(Kind::Ssh) => 2,
+        Some(Kind::Tcp) => 3,
+    }
+}
+
+/// 第 `i` 列的运行期权重：读共享信号，拖动表头时所有行一起变，不重建。
+fn weight_of(ws: Signal<Vec<f32>>, i: usize, default: f32) -> impl Fn() -> f32 + 'static {
+    move || ws.with(|w| w.get(i).copied().unwrap_or(default))
+}
+
+/// 列表顶部的列标题（只出现一次）。相邻的可变宽列之间有拖动手柄，双击恢复默认宽度。
+///
+/// 表头不用行的 `spacing`，列间距由显式的 [`GAP`] 宽节点承担（要么是手柄，要么是空白），
+/// 总宽与数据行一致。「状态」「操作」是固定宽，不能拖；「连接 / 流量」与它左边的路径列之间
+/// 的手柄隔着「状态」列，拖动时在这两列间转移宽度。
+pub fn header(gui: &Gui, kind: Option<Kind>) -> Element {
+    let ws = gui.col_weights[view_index(kind)];
+    let defaults = default_weights(kind);
+    let cell = |text: &str| Element::label(text.to_string()).fg_role(Role::TextMuted);
+    let gap = || Element::hstack().width(GAP);
+    let handle = |left: usize, right: usize, hops: usize| {
+        ColResize::new(ws, defaults.clone(), left, right, hops).element()
+    };
+    let (cols, activity) = columns(kind);
+    let k = cols.len();
     let mut row = Element::row()
         .width_match()
+        .cross(Align::Center)
         .bg_role(Role::SurfaceAlt)
         .padding_xy(16, 8)
-        .spacing(12)
-        .child(cell("名称").weight(name_weight(kind)));
-    for (title, _, weight) in cols {
-        row = row.child(cell(title).weight(*weight));
+        .child(cell("名称").weight_when(weight_of(ws, 0, name_weight(kind))));
+    for (i, (title, _, weight)) in cols.iter().enumerate() {
+        // 名称｜路径列、路径列｜路径列
+        row = row.child(handle(i, i + 1, 0));
+        row = row.child(cell(title).weight_when(weight_of(ws, i + 1, *weight)));
     }
-    row = row.child(cell("状态").width(W_STATUS));
     if activity {
-        row = row.child(cell("连接 / 流量").weight(W_ACTIVITY));
+        // 最后一个路径列｜（状态、间隔）｜连接 / 流量
+        row = row.child(handle(k, k + 1, 2));
+    } else {
+        row = row.child(gap());
+    }
+    row = row.child(cell("状态").width(W_STATUS)).child(gap());
+    if activity {
+        row = row
+            .child(cell("连接 / 流量").weight_when(weight_of(ws, k + 1, W_ACTIVITY)))
+            .child(gap());
     }
     row.child(cell("操作").width(W_OPS).text_align(Align::End))
 }
@@ -82,8 +130,12 @@ pub fn header(kind: Option<Kind>) -> Element {
 pub fn rule_row(gui: &Gui, r: RuleRow, kind: Option<Kind>) -> Element {
     let metrics = gui.metric_signals(&r.name);
     let (cols, activity) = columns(kind);
+    let ws = gui.col_weights[view_index(kind)];
 
-    let mut name = Element::hstack().weight(name_weight(kind)).cross(Align::Center).spacing(8);
+    let mut name = Element::hstack()
+        .weight_when(weight_of(ws, 0, name_weight(kind)))
+        .cross(Align::Center)
+        .spacing(8);
     if kind.is_none() {
         name = name.child(kind_badge(r.kind));
     }
@@ -107,7 +159,7 @@ pub fn rule_row(gui: &Gui, r: RuleRow, kind: Option<Kind>) -> Element {
         .padding_xy(16, 0)
         .spacing(12)
         .child(name);
-    for (_, field, weight) in cols {
+    for (i, (_, field, weight)) in cols.iter().enumerate() {
         let text = field.of(&r).to_string();
         main = main.child(
             mono(text.clone())
@@ -115,7 +167,7 @@ pub fn rule_row(gui: &Gui, r: RuleRow, kind: Option<Kind>) -> Element {
                 // 超长时保留开头和结尾（地址的开头、端口），省略中间；完整内容在 tooltip 里
                 .truncate(Truncate::Middle)
                 .tooltip(text)
-                .weight(*weight),
+                .weight_when(weight_of(ws, i + 1, *weight)),
         );
     }
     main = main.child(
@@ -129,7 +181,7 @@ pub fn rule_row(gui: &Gui, r: RuleRow, kind: Option<Kind>) -> Element {
                 .fg_role(Role::TextMuted)
                 .max_lines(1)
                 .truncate(Truncate::End)
-                .weight(W_ACTIVITY),
+                .weight_when(weight_of(ws, cols.len() + 1, W_ACTIVITY)),
         );
     }
     let main = main.child(
@@ -306,7 +358,7 @@ pub fn type_page(gui: &Gui, kind: Kind) -> Element {
                 .width_match()
                 .height_match()
                 .child(toolbar(gui, view))
-                .child(header(Some(kind)))
+                .child(header(gui, Some(kind)))
                 .child(empty_state(gui, view, empty, add_inline))
                 .child(rule_list(gui, gui.views[view].shown, Some(kind))),
         )

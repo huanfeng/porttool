@@ -1,5 +1,6 @@
 //! 各页面。
 
+mod col_resize;
 pub mod list;
 pub mod overview;
 pub mod settings;
